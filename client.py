@@ -1,11 +1,11 @@
 import asyncio
+import os
 from typing import Optional
 from contextlib import AsyncExitStack
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from anthropic import Anthropic
 from dotenv import load_dotenv
 
 load_dotenv()  # load environment variables from .env
@@ -16,23 +16,68 @@ class MCPClient:
         # Initialize session and client objects
         self.session: Optional[ClientSession] = None
         self.exit_stack = AsyncExitStack()
-        self.anthropic = Anthropic()
+
+        # Load AI provider configuration from environment
+        self.ai_provider = os.getenv("AI_PROVIDER", "claude").lower()
+        self.ai_model = os.getenv("AI_MODEL", "claude-sonnet-4-20250514")
+        self.max_tokens = int(os.getenv("AI_MAX_TOKENS", "1000"))
+
+        # Initialize the appropriate AI client
+        self.ai_client = self._initialize_ai_client()
+
+    def _initialize_ai_client(self):
+        """Initialize the appropriate AI client based on provider"""
+        if self.ai_provider == "claude":
+            try:
+                from anthropic import Anthropic
+
+                return Anthropic()
+            except ImportError:
+                raise ImportError(
+                    "Anthropic package not installed. Run: pip install anthropic"
+                )
+
+        elif self.ai_provider == "openai":
+            try:
+                import openai
+
+                return openai.OpenAI()
+            except ImportError:
+                raise ImportError(
+                    "OpenAI package not installed. Run: pip install openai"
+                )
+
+        else:
+            raise ValueError(
+                f"Unsupported AI provider: {self.ai_provider}. Supported providers: claude, openai"
+            )
 
     async def connect_to_server(self, server_script_path: str):
         """Connect to an MCP server
 
         Args:
-            server_script_path: Path to the server script (.py or .js)
+            server_script_path: Path to the server script (.py or .js) or executable command
         """
         is_python = server_script_path.endswith(".py")
         is_js = server_script_path.endswith(".js")
-        if not (is_python or is_js):
-            raise ValueError("Server script must be a .py or .js file")
+        is_executable = not (is_python or is_js)
 
-        command = "python" if is_python else "node"
-        server_params = StdioServerParameters(
-            command=command, args=[server_script_path], env=None
-        )
+        if is_python:
+            command = "python"
+            args = [server_script_path]
+        elif is_js:
+            command = "node"
+            args = [server_script_path]
+        elif is_executable:
+            # Treat as executable command
+            command = server_script_path
+            args = []
+        else:
+            raise ValueError(
+                "Server script must be a .py or .js file or executable command"
+            )
+
+        server_params = StdioServerParameters(command=command, args=args, env=None)
 
         stdio_transport = await self.exit_stack.enter_async_context(
             stdio_client(server_params)
@@ -50,7 +95,7 @@ class MCPClient:
         print("\nConnected to server with tools:", [tool.name for tool in tools])
 
     async def process_query(self, query: str) -> str:
-        """Process a query using Claude and available tools"""
+        """Process a query using the configured AI provider and available tools"""
         messages = [{"role": "user", "content": query}]
 
         response = await self.session.list_tools()
@@ -63,13 +108,8 @@ class MCPClient:
             for tool in response.tools
         ]
 
-        # Initial Claude API call
-        response = self.anthropic.messages.create(
-            model="claude-sonnet-4-20250514",
-            max_tokens=1000,
-            messages=messages,
-            tools=available_tools,
-        )
+        # Initial AI API call
+        response = await self._call_ai_api(messages, available_tools)
 
         # Process response and handle tool calls
         final_text = []
@@ -91,18 +131,43 @@ class MCPClient:
                     messages.append({"role": "assistant", "content": content.text})
                 messages.append({"role": "user", "content": result.content})
 
-                # Get next response from Claude
-                response = self.anthropic.messages.create(
-                    model="claude-sonnet-4-20250514",
-                    max_tokens=1000,
-                    messages=messages,
-                )
+                # Get next response from AI
+                response = await self._call_ai_api(messages, [])
 
         return "\n".join(final_text)
 
+    async def _call_ai_api(self, messages: list, tools: list = None):
+        """Call the appropriate AI API based on provider"""
+        if self.ai_provider == "claude":
+            return self.ai_client.messages.create(
+                model=self.ai_model,
+                max_tokens=self.max_tokens,
+                messages=messages,
+                tools=tools or [],
+            )
+
+        elif self.ai_provider == "openai":
+            # OpenAI uses different parameter names
+            params = {
+                "model": self.ai_model,
+                "messages": messages,
+                "max_tokens": self.max_tokens,
+            }
+            if tools:
+                params["tools"] = tools
+                params["tool_choice"] = "auto"
+
+            return self.ai_client.chat.completions.create(**params)
+
+        else:
+            raise ValueError(f"Unsupported AI provider: {self.ai_provider}")
+
     async def chat_loop(self):
         """Run an interactive chat loop"""
-        print("\nMCP Client Started!")
+        print(f"\nMCP Client Started!")
+        print(f"AI Provider: {self.ai_provider.upper()}")
+        print(f"AI Model: {self.ai_model}")
+        print(f"Max Tokens: {self.max_tokens}")
         print("Type your queries or 'quit' to exit.")
 
         while True:

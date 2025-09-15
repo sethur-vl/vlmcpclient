@@ -1,4 +1,16 @@
 mcp>=1.12.4
-anthropic>=0.18.0
 python-dotenv>=1.0.0
-httpx>=0.28.0 
+httpx>=0.28.0
+
+# AI Provider Dependencies (install as needed)
+# Anthropic (default)
+anthropic>=0.18.0
+
+# OpenAI (optional)
+# openai>=1.0.0
+
+# Groq (optional)
+# groq>=0.4.0
+
+# Cohere (optional)
+# cohere>=4.0.0 
